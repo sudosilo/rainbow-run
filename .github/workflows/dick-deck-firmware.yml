@@ -1,0 +1,49 @@
+# Builds the Dick Deck firmware whenever its code changes, and puts the result in deck/fw,
+# where the flasher page installs it and the boards update themselves from it.
+name: Dick Deck firmware
+on:
+  push:
+    branches: [main]
+    paths: ["deck/firmware/**", ".github/workflows/dick-deck-firmware.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dick-deck-firmware
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install the ESP32 core and the screen library
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "GFX Library for Arduino"
+      - name: Build
+        run: |
+          N=${{ github.run_number }}
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,PartitionScheme=min_spiffs \
+            --build-property "compiler.cpp.extra_flags=-DDD_BUILD=$N" \
+            --output-dir out deck/firmware/dick_deck
+          ls -la out
+          mkdir -p deck/fw
+          cp out/dick_deck.ino.merged.bin deck/fw/dick-deck-full.bin
+          cp out/dick_deck.ino.bin deck/fw/dick-deck-ota.bin
+          echo "$N" > deck/fw/version.txt
+          cat > deck/fw/manifest.json <<JSON
+          {"name":"Dick Deck","version":"$N","new_install_prompt_erase":true,"builds":[{"chipFamily":"ESP32-C6","improv":true,"parts":[{"path":"dick-deck-full.bin","offset":0}]}]}
+          JSON
+      - name: Save the build into the repo
+        run: |
+          git config user.name "dick-deck-builder"
+          git config user.email "dick-deck-builder@users.noreply.github.com"
+          git pull --rebase origin main
+          git add deck/fw
+          git commit -m "Dick Deck firmware build ${{ github.run_number }}" || exit 0
+          git push origin HEAD:main
